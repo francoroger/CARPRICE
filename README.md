@@ -55,7 +55,7 @@ npm run dev                     # http://localhost:5173 (proxy /api → :8000)
 
 ```bash
 cd backend
-python -m pytest                # 44 testes: score, filtros, conectores, FIPE, API e resiliência
+python -m pytest                # 45 testes: score, filtros, conectores, FIPE, API e resiliência
 ```
 
 `tests/test_resiliencia.py` cobre busca sem banco, erro 503 com CORS e upsert em lote;
@@ -82,6 +82,9 @@ Configurações, frequência da varredura, e-mail-resumo, limpeza e health.
 
 ## Limitações conhecidas
 
+- **CarroSP bloqueia servidores de data center** (Cloudflare, HTTP 403): em
+  produção (Render) ele não traz anúncios e a Busca mostra o aviso
+  "Indisponível no momento". Localmente funciona. Liberação só com o CarroSP.
 - Webmotors/OLX/Movida usam anti-bot pesado — exigem acesso via navegador ou
   serviço pago (Fase 2). Mobiauto passou a renderizar no navegador e hoje coleta 0.
 - A FIPE oficial bloqueia IP de datacenter; o catálogo (marcas/modelos/anos) é

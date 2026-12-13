@@ -260,6 +260,23 @@ def _mercado_ativo(db: Session, criterios: dict) -> list[VehicleListing]:
     return list(db.scalars(q).all())
 
 
+def _falhas_recentes(db: Session, horas: int = 6) -> list[dict]:
+    """Portais ativos cuja ÚLTIMA coleta (nas últimas `horas`) falhou — p/ a resposta
+    servida do cache também avisar "sem resultados do CarroSP (bloqueou o servidor)"."""
+    corte = datetime.now(timezone.utc) - timedelta(hours=horas)
+    linhas = db.execute(
+        select(ScrapeLog.status, ScrapeLog.erro, Portal.slug)
+        .join(Portal, Portal.id == ScrapeLog.portal_id)
+        .where(Portal.ativo.is_(True), ScrapeLog.executado_em >= corte)
+        .order_by(ScrapeLog.executado_em.desc()).limit(100)
+    ).all()
+    ultimo: dict[str, tuple] = {}
+    for status, erro, slug in linhas:
+        ultimo.setdefault(slug, (status, erro))
+    return [{"portal": slug, "status": st, "qtd": 0, "erro": erro}
+            for slug, (st, erro) in ultimo.items() if st in ("falha", "erro")]
+
+
 def buscar_ao_vivo(db: Session, criterios: dict, ordenar: str = "preco_asc",
                    forcar: bool = False) -> dict:
     """Busca multi-portal com CACHE-FIRST.
@@ -283,7 +300,8 @@ def buscar_ao_vivo(db: Session, criterios: dict, ordenar: str = "preco_asc",
 
     if cacheado:
         portais_status = [{"portal": "cache", "status": "cache",
-                           "qtd": len(matched_listings), "erro": None}]
+                           "qtd": len(matched_listings), "erro": None},
+                          *_falhas_recentes(db)]
     else:
         # coleta paralela (rede, sem DB nas threads) → upsert em lote → re-filtra
         portais = db.scalars(select(Portal).where(Portal.ativo.is_(True))).all()

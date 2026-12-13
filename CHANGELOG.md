@@ -9,6 +9,22 @@ A cada alteração: nova versão + entrada aqui + documentação atualizada + pu
 ## [Não lançado]
 - (próximas alterações entram aqui)
 
+## [0.15.1] - 2026-12-13
+Investigação: o CarroSP trazia 0 carros em produção. Causa confirmada: o Cloudflare
+do CarroSP aplica "managed challenge" (HTTP 403, página "Just a moment...") a IPs
+de data center — Render e GitHub Actions bloqueados no site inteiro; de internet
+residencial funciona. É bloqueio por IP, não por headers; não será contornado.
+
+### Adicionado
+- **Aviso na Busca quando um portal falha**: "⚠ Indisponível no momento: CarroSP
+  (o site bloqueou o servidor) — a busca seguiu nos demais portais." Motivos
+  amigáveis: bloqueio (403/429), demora (timeout) ou sem resposta.
+- Respostas servidas do **cache** também informam os portais cuja última coleta
+  (últimas 6h) falhou (`scrape._falhas_recentes`).
+
+### Testes
+- `test_cache_avisa_portal_que_falhou`. Suite: **45 testes**.
+
 ## [0.15.0] - 2026-12-13
 Incidente: o site mostrava **"TypeError: Failed to fetch"** na Busca. Causa: o GitHub
 desativou sozinho o workflow keep-warm por inatividade (último ping em 02/10) → o

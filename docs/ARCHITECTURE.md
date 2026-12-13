@@ -150,6 +150,9 @@ Frontend → **Netlify** (estático + proxy `/api`). Backend → **Render** (Fas
 FIPE. Rodar: `cd backend && python -m pytest`.
 
 ## Limitações conhecidas
+- CarroSP: Cloudflare desafia IPs de data center (403 no Render/GitHub Actions);
+  a Busca exibe os portais com `status` falha/erro em `portais[]` (inclusive no
+  cache, via `_falhas_recentes`).
 - iCarros/Comprecar/Mobiauto/Webmotors paginados/filtrados exigem tier navegador ou
   unblocker pago (anti-bot / IDs internos / render JS).
 - Scraping de IP datacenter pode ser bloqueado por portais.

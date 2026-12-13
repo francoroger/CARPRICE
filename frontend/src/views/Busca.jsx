@@ -5,6 +5,19 @@ import { classifica, origemLabel, pctScore } from "../score.js";
 import { salvarBusca, lerBusca } from "../storage.js";
 import { registrarBusca, estaSalvo, alternarSalvo } from "../userdata.js";
 
+const NOMES_PORTAL = {
+  carrosp: "CarroSP", napista: "Napista", comprecar: "Comprecar", icarros: "iCarros",
+  localiza: "Localiza Seminovos", mobiauto: "Mobiauto", webmotors: "Webmotors", olx: "OLX Autos",
+};
+
+// motivo amigável da falha de um portal
+function motivoFalha(erro = "") {
+  const e = String(erro || "").toLowerCase();
+  if (e.includes("403") || e.includes("bloqueio") || e.includes("429")) return "o site bloqueou o servidor";
+  if (e.includes("timeout") || e.includes("timed out")) return "o site demorou demais para responder";
+  return "o site não respondeu";
+}
+
 const brl = (v) => (v == null ? "—" : "R$ " + v.toLocaleString("pt-BR"));
 
 // critérios (da API) → filtro (do formulário). marcaCodigo não vem nos critérios,
@@ -113,6 +126,21 @@ export function Busca({ abrir }) {
                 o Preço de Mercado usa só os anúncios desta busca e nada fica salvo no cache.
               </p>
             )}
+            {(() => {
+              const falhas = (res.portais || []).filter((p) => p.status === "falha" || p.status === "erro");
+              if (!falhas.length) return null;
+              return (
+                <p className="mb-3 text-xs rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2">
+                  ⚠ Indisponível no momento:{" "}
+                  {falhas.map((p, i) => (
+                    <span key={p.portal}>
+                      {i > 0 && "; "}<b>{NOMES_PORTAL[p.portal] || p.portal}</b> ({motivoFalha(p.erro)})
+                    </span>
+                  ))}
+                  {" "}— a busca seguiu nos demais portais.
+                </p>
+              );
+            })()}
             {res.erro && <p className="text-rose-600 text-sm">{res.erro}</p>}
             {lista.length === 0 && !res.erro && (
               <div className="bg-white rounded-xl shadow-sm p-8 text-center text-slate-400">

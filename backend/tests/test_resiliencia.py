@@ -87,3 +87,27 @@ def test_upsert_em_lote(tmp_path):
     assert scrape._upsert_lote(db, pid, lote) == 0  # 2ª coleta: nada novo
     db.commit()
     assert len(db.scalars(select(VehicleListing)).all()) == 3
+
+
+def test_cache_avisa_portal_que_falhou(tmp_path):
+    from datetime import datetime, timezone
+
+    from app.models import ScrapeLog
+    engine = create_engine(f"sqlite:///{tmp_path / 'f.db'}")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False)()
+    db.add_all([Portal(nome="CarroSP", slug="carrosp", min_tier=1, ativo=True, config_json={}),
+                Portal(nome="Napista", slug="napista", min_tier=1, ativo=True, config_json={})])
+    db.commit()
+    ids = {p.slug: p.id for p in db.scalars(select(Portal)).all()}
+    agora = datetime.now(timezone.utc)
+    db.add_all([
+        ScrapeLog(portal_id=ids["carrosp"], tier_usado=1, status="falha", qtd_resultados=0,
+                  erro="bloqueio/resposta vazia: HTTP 403", duracao_ms=10, executado_em=agora),
+        ScrapeLog(portal_id=ids["napista"], tier_usado=1, status="ok", qtd_resultados=9,
+                  erro=None, duracao_ms=10, executado_em=agora),
+    ])
+    db.commit()
+    falhas = scrape._falhas_recentes(db)
+    assert [f["portal"] for f in falhas] == ["carrosp"]
+    assert "403" in falhas[0]["erro"]
