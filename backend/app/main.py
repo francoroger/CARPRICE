@@ -4,8 +4,10 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import account, auth, fipe, localidades, monitors, ops, search, settings_api
 from app.config import settings
@@ -36,6 +38,26 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CarPrice — Monitoramento de Preços de Carros", lifespan=lifespan)
+
+
+# Registrado ANTES do CORS → fica por DENTRO dele: todo erro vira JSON legível
+# COM os cabeçalhos CORS. Sem isso, um 500 sai sem CORS e o navegador só mostra
+# "TypeError: Failed to fetch" (foi o sintoma quando o banco caiu).
+@app.middleware("http")
+async def erros_em_json(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except (SQLAlchemyError, UnicodeDecodeError) as e:  # Unicode: psycopg2 c/ msg em pt-BR (Windows)
+        log.warning("%s %s: banco indisponível: %s", request.method, request.url.path,
+                    type(e).__name__)
+        return JSONResponse(status_code=503, content={
+            "detail": "Banco de dados indisponível no momento — tente de novo em instantes. "
+                      "A Busca continua funcionando direto nos portais."})
+    except Exception:  # noqa: BLE001
+        log.exception("erro não tratado em %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500,
+                            content={"detail": "Erro interno no servidor — tente de novo."})
+
 
 app.add_middleware(
     CORSMiddleware,

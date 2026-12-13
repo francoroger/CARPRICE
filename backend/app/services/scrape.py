@@ -49,28 +49,41 @@ MAX_TIER_AUTO = AccessTier.HTTP  # MVP só escala até o nível 1 (httpx)
 # --------------------------------------------------------------------------- #
 
 
-def _upsert_listing(db: Session, portal_id: int, dados: dict) -> bool:
-    """Insere ou atualiza por hash_dedup. Retorna True se for anúncio NOVO."""
-    existente = db.scalar(
-        select(VehicleListing).where(VehicleListing.hash_dedup == dados["hash_dedup"])
-    )
+def _upsert_lote(db: Session, portal_id: int, lote: list[dict]) -> int:
+    """Upsert EM LOTE por hash_dedup: 1 SELECT por bloco de 500 hashes (antes era
+    1 SELECT por anúncio — centenas de idas e voltas ao Postgres remoto por busca).
+    Retorna quantos anúncios são NOVOS."""
+    if not lote:
+        return 0
     agora = datetime.now(timezone.utc)
-    if existente:
-        existente.preco = dados["preco"]
-        existente.km = dados["km"]
-        # campos que podem ter melhorado entre coletas (ex.: foto que era lazy)
-        if dados.get("foto_url"):
-            existente.foto_url = dados["foto_url"]
-        if dados.get("cidade") and not existente.cidade:
-            existente.cidade = dados["cidade"]
-            existente.uf = dados.get("uf") or existente.uf
-        existente.ultimo_visto_em = agora
-        existente.ativo = True
-        return False
-    db.add(VehicleListing(portal_id=portal_id, primeiro_visto_em=agora,
-                          ultimo_visto_em=agora, **dados))
-    db.flush()  # grava já p/ o próximo SELECT detectar duplicata (autoflush=False)
-    return True
+    hashes = list({d["hash_dedup"] for d in lote})
+    existentes: dict[str, VehicleListing] = {}
+    for i in range(0, len(hashes), 500):
+        q = select(VehicleListing).where(VehicleListing.hash_dedup.in_(hashes[i:i + 500]))
+        for l in db.scalars(q).all():
+            existentes[l.hash_dedup] = l
+    novos = 0
+    for dados in lote:
+        ex = existentes.get(dados["hash_dedup"])
+        if ex is not None:
+            ex.preco = dados["preco"]
+            ex.km = dados["km"]
+            # campos que podem ter melhorado entre coletas (ex.: foto que era lazy)
+            if dados.get("foto_url"):
+                ex.foto_url = dados["foto_url"]
+            if dados.get("cidade") and not ex.cidade:
+                ex.cidade = dados["cidade"]
+                ex.uf = dados.get("uf") or ex.uf
+            ex.ultimo_visto_em = agora
+            ex.ativo = True
+            continue
+        novo = VehicleListing(portal_id=portal_id, primeiro_visto_em=agora,
+                              ultimo_visto_em=agora, **dados)
+        db.add(novo)
+        existentes[dados["hash_dedup"]] = novo  # duplicata no mesmo lote → vira update
+        novos += 1
+    db.flush()
+    return novos
 
 
 # --------------------------------------------------------------------------- #
@@ -135,32 +148,30 @@ def _grupo_modelo(l: VehicleListing) -> str:
     return f"{marca}|{fam}|{l.ano_modelo or '?'}"
 
 
-def _score_focado(db: Session, listings: list[VehicleListing], params: ScoreParams) -> None:
-    """Scoreia APENAS o conjunto da busca com o engine de Preço de Mercado.
-
-    Referência hierárquica (versão+ano → modelo+ano) calculada DENTRO do engine;
-    a FIPE só é consultada p/ anúncios em que NENHUM nível tem volume (e com teto,
-    p/ não travar a busca — no Render o circuit-breaker já pula tudo).
-    """
-    if not listings:
-        return
+def _calcular(listings: list[VehicleListing], params: ScoreParams,
+              usar_fipe: bool = True) -> dict:
+    """Núcleo do score SEM banco (puro): referência hierárquica (versão+ano →
+    modelo+ano) e, só p/ quem não tem comparável em nível nenhum, a FIPE (1x por
+    grupo, com teto p/ não travar a busca — no Render o circuit-breaker pula tudo).
+    Preenche fipe_valor/faixa_km nos anúncios e devolve {id: ScoreResult}."""
     n_versao: dict[str, int] = {}
     n_modelo: dict[str, int] = {}
+    gm_de: dict[int, str] = {}  # _grupo_modelo calculado 1x por anúncio
     for l in listings:
-        n_versao[l.grupo_chave or "?"] = n_versao.get(l.grupo_chave or "?", 0) + 1
-        gm = _grupo_modelo(l)
+        chave = l.grupo_chave or "?"
+        n_versao[chave] = n_versao.get(chave, 0) + 1
+        gm = gm_de[id(l)] = _grupo_modelo(l)
         n_modelo[gm] = n_modelo.get(gm, 0) + 1
 
-    # FIPE só p/ quem não tem comparável em nível nenhum, 1x por grupo, com teto
     MAX_FIPE = 12
     fipe_por_grupo: dict[str, int | None] = {}
-    fc = get_fipe_client()
-    usa_fipe = fc.valor_disponivel()  # no Render a FIPE bloqueia → pula (rápido)
+    fc = get_fipe_client() if usar_fipe else None
+    usa_fipe = bool(fc and fc.valor_disponivel())
     resolvidos = 0
     for l in listings:
         chave = l.grupo_chave or "?"
         if (n_versao[chave] >= params.min_grupo
-                or n_modelo[_grupo_modelo(l)] >= params.min_grupo
+                or n_modelo[gm_de[id(l)]] >= params.min_grupo
                 or chave in fipe_por_grupo):
             continue
         if usa_fipe and resolvidos < MAX_FIPE and l.marca and l.ano_modelo:
@@ -175,21 +186,57 @@ def _score_focado(db: Session, listings: list[VehicleListing], params: ScorePara
         l.faixa_km = faixa_de_km(l.km, params.faixas_km)
         if l.preco:
             inputs.append(ScoreInput(id=l.id, grupo_versao=chave,
-                                     grupo_modelo=_grupo_modelo(l),
+                                     grupo_modelo=gm_de[id(l)],
                                      preco=l.preco, km=l.km, fipe_valor=l.fipe_valor))
+    return {r.id: r for r in calcular_scores(inputs, params)}
 
-    resultados = {r.id: r for r in calcular_scores(inputs, params)}
+
+def _score_focado(db: Session, listings: list[VehicleListing], params: ScoreParams) -> None:
+    """Scoreia APENAS o conjunto da busca e grava em listing_scores (em lote)."""
+    if not listings:
+        return
+    resultados = _calcular(listings, params)
     ids = [l.id for l in listings]
-    existentes = {s.listing_id: s for s in db.scalars(
-        select(ListingScore).where(ListingScore.listing_id.in_(ids))).all()}
+    existentes: dict[int, ListingScore] = {}
+    for i in range(0, len(ids), 1000):
+        q = select(ListingScore).where(ListingScore.listing_id.in_(ids[i:i + 1000]))
+        for sc in db.scalars(q).all():
+            existentes[sc.listing_id] = sc
     agora = datetime.now(timezone.utc)
     for lid, r in resultados.items():
-        s = existentes.get(lid) or ListingScore(listing_id=lid)
-        if lid not in existentes:
-            db.add(s)
-        s.preco_ref, s.desconto = r.preco_ref, r.desconto
-        s.origem_score, s.score, s.calculado_em = r.origem_score, r.score, agora
+        sc = existentes.get(lid)
+        if sc is None:
+            sc = ListingScore(listing_id=lid)
+            db.add(sc)
+        sc.preco_ref, sc.desconto = r.preco_ref, r.desconto
+        sc.origem_score, sc.score, sc.calculado_em = r.origem_score, r.score, agora
     db.commit()
+
+
+def _coletar(portais: list[Portal], criteria: SearchCriteria) -> list[tuple]:
+    """Coleta paralela (só rede, sem DB nas threads) → [(portal, raws, status, erro, ms)]."""
+    if not portais:
+        return []
+    out = []
+    with ThreadPoolExecutor(max_workers=min(8, len(portais))) as ex:
+        futs = {ex.submit(_fetch_portal_raws, p, criteria): p for p in portais}
+        for fut in as_completed(futs):
+            out.append((futs[fut], *fut.result()))
+    return out
+
+
+def _ordenar(rows: list, ordenar: str) -> list:
+    """rows = [(listing, score, slug)] na ordem pedida."""
+    if ordenar == "desconto":
+        # custo-benefício: maior desconto primeiro; sem-ref por preço no fim
+        com = sorted([r for r in rows if r[1].score is not None],
+                     key=lambda r: r[1].score, reverse=True)
+        sem = sorted([r for r in rows if r[1].score is None],
+                     key=lambda r: r[0].preco or 10**12)
+        return com + sem
+    if ordenar == "preco_desc":
+        return sorted(rows, key=lambda r: r[0].preco or 0, reverse=True)
+    return sorted(rows, key=lambda r: r[0].preco or 10**12)  # preco_asc (igual aos portais)
 
 
 CACHE_MIN = 30  # resultados coletados há menos que isso são servidos do cache (instantâneo)
@@ -238,18 +285,11 @@ def buscar_ao_vivo(db: Session, criterios: dict, ordenar: str = "preco_asc",
         portais_status = [{"portal": "cache", "status": "cache",
                            "qtd": len(matched_listings), "erro": None}]
     else:
-        # coleta paralela (rede, sem DB nas threads) → upsert → re-filtra
+        # coleta paralela (rede, sem DB nas threads) → upsert em lote → re-filtra
         portais = db.scalars(select(Portal).where(Portal.ativo.is_(True))).all()
-        coletas: dict[int, tuple] = {}
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(portais)))) as ex:
-            futs = {ex.submit(_fetch_portal_raws, p, criteria): p for p in portais}
-            for fut in as_completed(futs):
-                p = futs[fut]
-                coletas[p.id] = (p, *fut.result())
         portais_status = []
-        for _pid, (p, raws, status, erro, dur) in coletas.items():
-            for raw in raws:
-                _upsert_listing(db, p.id, to_listing_dict(raw))
+        for p, raws, status, erro, dur in _coletar(list(portais), criteria):
+            _upsert_lote(db, p.id, [to_listing_dict(r) for r in raws])
             db.add(ScrapeLog(portal_id=p.id, tier_usado=int(p.min_tier), status=status,
                              qtd_resultados=len(raws), erro=erro, duracao_ms=dur))
             portais_status.append({"portal": p.slug, "status": status,
@@ -267,19 +307,57 @@ def buscar_ao_vivo(db: Session, criterios: dict, ordenar: str = "preco_asc",
         .join(Portal, Portal.id == VehicleListing.portal_id)
         .where(VehicleListing.id.in_([l.id for l in matched_listings]))
     ).all()
-    rows = list(rows)
-    if ordenar == "desconto":
-        # custo-benefício: maior desconto primeiro; sem-ref por preço no fim
-        com = sorted([r for r in rows if r[1].score is not None],
-                     key=lambda r: r[1].score, reverse=True)
-        sem = sorted([r for r in rows if r[1].score is None],
-                     key=lambda r: r[0].preco or 10**12)
-        rows = com + sem
-    elif ordenar == "preco_desc":
-        rows.sort(key=lambda r: r[0].preco or 0, reverse=True)
-    else:  # preco_asc (default — igual aos portais)
-        rows.sort(key=lambda r: r[0].preco or 10**12)
+    rows = _ordenar(rows, ordenar)
+    return {"portais": portais_status, "total": len(rows), "rows": rows}
 
+
+def buscar_sem_banco(criterios: dict, ordenar: str = "preco_asc",
+                     motivo: str = "banco de dados indisponível") -> dict:
+    """Busca ao vivo SEM banco (modo degradado). Se o Postgres cair, a busca segue
+    funcionando: coleta nos portais padrão, filtra e calcula o Preço de Mercado só
+    com os anúncios desta coleta. Nada é gravado (sem cache/histórico)."""
+    from app.constants import DEFAULT_SCORE_PARAMS
+    from app.seed import PORTAIS
+
+    params = ScoreParams.from_dict(DEFAULT_SCORE_PARAMS)
+    criterios = normalizar_criterios(criterios)
+    criteria = SearchCriteria.from_dict(criterios)
+    portais = [Portal(id=i, nome=nome, slug=slug, min_tier=int(tier), ativo=True)
+               for i, (nome, slug, tier, ativo) in enumerate(PORTAIS, start=1) if ativo]
+    agora = datetime.now(timezone.utc)
+    vistos: set[str] = set()
+    listings: list[VehicleListing] = []
+    slug_de: dict[int, str] = {}
+    portais_status = []
+    for p, raws, status, erro, _dur in _coletar(portais, criteria):
+        portais_status.append({"portal": p.slug, "status": status,
+                               "qtd": len(raws), "erro": erro})
+        for raw in raws:
+            dados = to_listing_dict(raw)
+            if dados["hash_dedup"] in vistos:
+                continue
+            vistos.add(dados["hash_dedup"])
+            l = VehicleListing(portal_id=p.id, primeiro_visto_em=agora,
+                               ultimo_visto_em=agora, ativo=True, **dados)
+            if not passa_filtros(l, criterios):
+                continue
+            l.id = -(len(listings) + 1)  # id provisório (não persistido)
+            slug_de[l.id] = p.slug
+            listings.append(l)
+
+    resultados = _calcular(listings, params, usar_fipe=False)
+    rows = []
+    for l in listings:
+        r = resultados.get(l.id)
+        sc = ListingScore(listing_id=l.id,
+                          preco_ref=r.preco_ref if r else None,
+                          desconto=r.desconto if r else None,
+                          origem_score=r.origem_score if r else None,
+                          score=r.score if r else None)
+        rows.append((l, sc, slug_de[l.id]))
+    portais_status.append({"portal": "banco", "status": "indisponivel",
+                           "qtd": 0, "erro": motivo})
+    rows = _ordenar(rows, ordenar)
     return {"portais": portais_status, "total": len(rows), "rows": rows}
 
 

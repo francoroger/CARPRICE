@@ -55,7 +55,7 @@ export function Busca({ abrir }) {
       setRes(r);
       registrarBusca(criterios, r.total ?? r.resultados?.length ?? 0, filtro);
     } catch (err) {
-      setRes({ erro: String(err), resultados: [], portais: [] });
+      setRes({ erro: err?.message || String(err), resultados: [], portais: [] });
     } finally { setLoading(false); }
   }
   function buscar(e, forcar = false) {
@@ -107,6 +107,12 @@ export function Busca({ abrir }) {
               </div>
             )}
 
+            {(res.portais || []).some((p) => p.portal === "banco") && (
+              <p className="mb-3 text-xs rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2">
+                ⚠ Banco de dados temporariamente fora do ar — resultados buscados ao vivo nos portais;
+                o Preço de Mercado usa só os anúncios desta busca e nada fica salvo no cache.
+              </p>
+            )}
             {res.erro && <p className="text-rose-600 text-sm">{res.erro}</p>}
             {lista.length === 0 && !res.erro && (
               <div className="bg-white rounded-xl shadow-sm p-8 text-center text-slate-400">

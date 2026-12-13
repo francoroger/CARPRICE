@@ -4,17 +4,44 @@
 //   (evita o timeout do proxy do Netlify nas buscas longas).
 const BASE = import.meta.env.VITE_API_URL || "";
 
+const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// Erro de REDE (servidor dormindo/acordando, sem internet) — o fetch só diz
+// "TypeError: Failed to fetch". Tenta de novo (o Render free leva ~30-50s p/
+// acordar) e, se não der, devolve uma mensagem que a pessoa entende.
+const MSG_REDE = "Não consegui falar com o servidor (ele pode estar acordando). Tente de novo em alguns segundos.";
+
 async function req(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   const token = localStorage.getItem("carprice.token");
   if (token) headers.Authorization = `Bearer ${token}`;
-  const r = await fetch(BASE + path, { ...opts, headers });
+  const metodo = (opts.method || "GET").toUpperCase();
+  // GET e a busca são seguros p/ repetir; o resto (salvar/excluir) não.
+  const tentativas = metodo === "GET" || path === "/api/search" ? 3 : 1;
+  let r;
+  for (let i = 0; i < tentativas; i++) {
+    try {
+      r = await fetch(BASE + path, { ...opts, headers });
+      break;
+    } catch {
+      if (i === tentativas - 1) throw new Error(MSG_REDE);
+      await espera(5000 * (i + 1));
+    }
+  }
   if (!r.ok) {
-    let msg = `${r.status}`;
+    let msg = `erro ${r.status}`;
     try { msg = (await r.json()).detail || msg; } catch { /* sem corpo */ }
-    throw new Error(typeof msg === "string" ? msg : `erro ${r.status}`);
+    if (typeof msg !== "string") msg = `erro ${r.status}`;
+    const e = new Error(msg);
+    e.status = r.status; // quem chama distingue 401 (sessão) de 503 (banco fora)
+    throw e;
   }
   return r.status === 204 ? null : r.json();
+}
+
+// Acorda o backend assim que o site abre (o Render free hiberna quando ocioso).
+export function acordarServidor() {
+  fetch(BASE + "/api/health").catch(() => {});
 }
 
 export const api = {

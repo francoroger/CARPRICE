@@ -55,9 +55,10 @@ npm run dev                     # http://localhost:5173 (proxy /api → :8000)
 
 ```bash
 cd backend
-python -m pytest                # 41 testes: score, filtros, conectores, FIPE e API
+python -m pytest                # 44 testes: score, filtros, conectores, FIPE, API e resiliência
 ```
 
+`tests/test_resiliencia.py` cobre busca sem banco, erro 503 com CORS e upsert em lote;
 `tests/test_api.py` cobre login + rate limit, escopo dos monitores, proteção das
 Configurações, frequência da varredura, e-mail-resumo, limpeza e health.
 
@@ -68,6 +69,16 @@ Configurações, frequência da varredura, e-mail-resumo, limpeza e health.
 - Busca ao vivo limitada a 30 por IP a cada 10 min (cada busca raspa 6 portais).
 - Monitores exigem conta; cada usuário só vê e altera os seus.
 - Configurações (score e portais) só para administradores.
+
+## Resiliência
+
+- Se o banco cair, a **Busca continua funcionando** direto nos portais (aviso
+  amarelo na tela; nada é salvo). As outras telas mostram "Banco de dados
+  indisponível" em vez de quebrar.
+- O backend se auto-pinga a cada 10 min (mantém Render e Aiven acordados); o
+  keep-warm do GitHub Actions é um reforço — o GitHub o desativa após longos
+  períodos sem commits (reative em Actions → keep-warm → Enable).
+- Se o Aiven free desligar mesmo assim: console da Aiven → serviço → **Power on**.
 
 ## Limitações conhecidas
 

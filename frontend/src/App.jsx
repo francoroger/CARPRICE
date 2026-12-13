@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, acordarServidor } from "./api";
 import { getUser, isLogged, sair, revalidar } from "./auth.js";
 import { carregarSalvos } from "./userdata.js";
 import { getSeen, setSeen, notificar } from "./notificacoes.js";
@@ -35,6 +35,8 @@ export default function App() {
   const TABS = montaTabs(!!user);
 
   // reage a login/logout em qualquer parte do app
+  useEffect(() => { acordarServidor(); }, []);
+
   useEffect(() => {
     const onAuth = () => { setUserState(getUser()); carregarSalvos(); };
     window.addEventListener("auth-mudou", onAuth);

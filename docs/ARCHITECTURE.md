@@ -113,6 +113,18 @@ MonitorMatch/Notification). Um monitor que falha é logado e pulado.
 - `GET /api/health` executa `SELECT 1` — o keep-warm mantém o banco ativo (o
   Aiven free desliga serviços ociosos) e o JSON informa `banco: ok|indisponivel`.
 
+### Resiliência (v0.15)
+- **Banco fora ≠ site fora.** `POST /api/search` captura erro de banco e cai em
+  `scrape.buscar_sem_banco`: coleta nos portais padrão (`seed.PORTAIS`), filtra,
+  scoreia em memória (`_calcular`, sem FIPE) e devolve `portais[]` com
+  `{"portal":"banco","status":"indisponivel"}` — o frontend mostra um aviso.
+- Middleware `erros_em_json` (registrado antes do CORS, logo por dentro dele):
+  erro de banco → 503 JSON; outro erro → 500 JSON — sempre com CORS.
+- Acordado 24/7: auto-ping interno a cada 10 min em `RENDER_EXTERNAL_URL/api/health`
+  (+ keep-warm do GitHub Actions como reforço). O health faz `SELECT 1`.
+- Frontend (`api.js`): 3 tentativas em erro de rede (GET/busca), `err.status` p/
+  distinguir 401 de 503; `auth.revalidar` só desloga em 401.
+
 ### API (`app/api/`)
 `monitors` (CRUD), `listings` (rankeado), `settings` (score+portais), `ops`
 (logs+varredura), `fipe` (cascata marca→modelo→versão), `localidades` (IBGE),

@@ -9,6 +9,44 @@ A cada alteração: nova versão + entrada aqui + documentação atualizada + pu
 ## [Não lançado]
 - (próximas alterações entram aqui)
 
+## [0.15.0] - 2026-12-13
+Incidente: o site mostrava **"TypeError: Failed to fetch"** na Busca. Causa: o GitHub
+desativou sozinho o workflow keep-warm por inatividade (último ping em 02/10) → o
+Render passou a hibernar → o banco Aiven free ficou ocioso e foi desligado → todo
+endpoint que toca o banco dava 500 **sem cabeçalho CORS**, e o navegador só mostrava
+"Failed to fetch".
+
+### Corrigido
+- **Busca funciona mesmo com o banco fora do ar** (modo degradado `buscar_sem_banco`):
+  coleta ao vivo nos portais padrão, filtra e calcula o Preço de Mercado só com os
+  anúncios da coleta, sem gravar nada. A tela mostra um aviso amarelo.
+- **Erros viram JSON legível com CORS**: middleware dentro do CORS converte erro de
+  banco em **503** ("Banco de dados indisponível…") e qualquer outro em 500 com
+  mensagem — acabou o "Failed to fetch" genérico.
+- **Sessão não cai quando o servidor falha**: o app só desloga em 401 (antes qualquer
+  erro em `/api/auth/me`, inclusive banco fora, deslogava o usuário).
+- Keep-warm do GitHub Actions reativado.
+
+### Adicionado
+- **Auto-ping interno** (APScheduler, a cada 10 min) pela URL pública do Render
+  (`RENDER_EXTERNAL_URL`): mantém o backend acordado e o banco com atividade sem
+  depender do GitHub Actions.
+- Frontend: **nova tentativa automática** (até 3x, 5s/10s) em erro de rede para GET e
+  busca — cobre o cold start do Render; mensagem clara se ainda falhar.
+- Frontend: acorda o backend (`/api/health`) assim que o site abre.
+- `connect_timeout=8s` no Postgres: banco fora falha rápido em vez de travar.
+
+### Melhorado (eficiência)
+- **Upsert em lote** dos anúncios: 1 SELECT por bloco de 500 hashes (antes era
+  1 SELECT por anúncio — ~300 idas e voltas ao Postgres remoto por busca).
+- Scores gravados em lote; `_grupo_modelo` calculado 1x por anúncio.
+- Score separado em núcleo puro (`_calcular`) + persistência; coleta (`_coletar`) e
+  ordenação (`_ordenar`) reaproveitadas pela busca normal e pelo modo sem banco.
+
+### Testes
+- `tests/test_resiliencia.py`: busca sem banco (dedup, ordenação, score em memória),
+  erro de banco → 503 JSON com CORS, upsert em lote. Suite: **44 testes**.
+
 ## [0.14.0] - 2026-11-25
 Rodada de melhorias a partir de uma auditoria completa do sistema.
 ### Security

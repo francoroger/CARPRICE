@@ -38,7 +38,8 @@ export async function revalidar() {
   try {
     const u = await api.me();
     aplica(getToken(), u);
-  } catch {
-    aplica(null, null);
+  } catch (e) {
+    // só desloga se o token for inválido/expirado; servidor/banco fora não derruba a sessão
+    if (e?.status === 401) aplica(null, null);
   }
 }

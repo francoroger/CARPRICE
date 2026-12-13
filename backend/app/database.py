@@ -34,6 +34,8 @@ else:
     # Postgres (Aiven): recicla conexões antes do timeout do servidor (evita
     # "SSL connection has been closed unexpectedly" quando o backend fica ocioso).
     pool_kwargs = {"pool_size": 5, "max_overflow": 5, "pool_recycle": 280}
+    # banco fora do ar → falha em 8s (não trava a requisição até o timeout do Render)
+    connect_args = {"connect_timeout": 8}
 
 engine = create_engine(
     DB_URL,

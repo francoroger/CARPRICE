@@ -1,13 +1,17 @@
 """Busca AO VIVO (on-demand) em todos os portais."""
+import logging
+
 from fastapi import APIRouter, Depends
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.collectors.base import marca_canonica
 from app.database import get_db
 from app.ratelimit import limite
 from app.schemas import ListingRead, SearchRequest, SearchResponse
-from app.services.scrape import buscar_ao_vivo
+from app.services.scrape import buscar_ao_vivo, buscar_sem_banco
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["search"])
 
 
@@ -24,7 +28,17 @@ def buscar(req: SearchRequest, db: Session = Depends(get_db)):
     criterios = {k: v for k, v in dados.items() if v not in (None, "")}
     if criterios.get("marca"):  # 'VW - VolksWagen' (FIPE) → 'Volkswagen' (portais)
         criterios["marca"] = marca_canonica(criterios["marca"])
-    resultado = buscar_ao_vivo(db, criterios, ordenar=ordenar, forcar=forcar)
+    try:
+        resultado = buscar_ao_vivo(db, criterios, ordenar=ordenar, forcar=forcar)
+    except (SQLAlchemyError, UnicodeDecodeError) as e:
+        # banco fora (ex.: Aiven free desligado) → a busca NÃO pode parar:
+        # modo degradado, direto nos portais, sem gravar nada.
+        log.warning("busca: banco indisponível (%s) — modo sem banco", type(e).__name__)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        resultado = buscar_sem_banco(criterios, ordenar=ordenar)
 
     # devolve tudo (até um teto alto) — o total real vai no cabeçalho
     LIMITE = 1000
